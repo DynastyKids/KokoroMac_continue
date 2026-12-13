@@ -12,6 +12,7 @@ struct SetupWizardView: View {
     
     // Dynamically changes button text based on state
     private var buttonText: String {
+        if setupManager.isEnvironmentReady(for: setupManager.selectedPythonVersion) { return "Use This Python" }
         return hasError ? "Retry Setup" : "Start Setup"
     }
     
@@ -50,7 +51,7 @@ struct SetupWizardView: View {
                 Text("Welcome to KokoroMac")
                     .font(.system(size: 36, weight: .bold))
                 
-                Text("To get started, we need to set up the local inference engine and dependencies. This happens entirely on your Mac and only needs to be done once.")
+                Text("Set up or update the local speech engine, including English and Mandarin models. An internet connection is required for this download.")
                     .multilineTextAlignment(.center)
                     .foregroundColor(.secondary)
                     .font(.title3)
@@ -89,6 +90,31 @@ struct SetupWizardView: View {
                                 .animation(.easeInOut(duration: 0.2), value: setupManager.statusMessage)
                         }
                         
+                        Picker("Python version", selection: $setupManager.selectedPythonVersion) {
+                            ForEach(setupManager.availableVersions, id: \.self) { version in
+                                Text("Python \(version)\(setupManager.isEnvironmentReady(for: version) ? " — Ready" : setupManager.detectedPythons[version] != nil ? " — Installed" : "")\(!SetupManager.supportedVersions.contains(version) && !setupManager.isEnvironmentReady(for: version) ? " — Unsupported" : "")").tag(version)
+                            }
+                        }
+                        .frame(width: 360)
+
+                        if setupManager.isDetectingPython {
+                            ProgressView("Detecting installed Python versions…").controlSize(.small)
+                        } else if setupManager.isEnvironmentReady(for: setupManager.selectedPythonVersion) {
+                            Text("Ready: \(setupManager.baseDir.appendingPathComponent(SetupManager.environmentName(for: setupManager.selectedPythonVersion)).appendingPathComponent("bin/python").path)")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .textSelection(.enabled).lineLimit(2)
+                        } else if let path = setupManager.detectedPythons[setupManager.selectedPythonVersion] {
+                            Text("Detected: \(path)")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .textSelection(.enabled).lineLimit(2)
+                        }
+                        if !SetupManager.supportedVersions.contains(setupManager.selectedPythonVersion) && !setupManager.isEnvironmentReady(for: setupManager.selectedPythonVersion) {
+                            Text("Kokoro dependencies currently support Python 3.10–3.12.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button("Refresh installed versions") { setupManager.refreshPythonInstallations() }
+                            .disabled(setupManager.isDetectingPython)
+
                         Button(action: {
                             setupManager.runSetup()
                         }) {
@@ -98,6 +124,10 @@ struct SetupWizardView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
+                        .disabled(setupManager.isDetectingPython || (!SetupManager.supportedVersions.contains(setupManager.selectedPythonVersion) && !setupManager.isEnvironmentReady(for: setupManager.selectedPythonVersion)))
+                        if setupManager.canReturnToApp {
+                            Button("Back to App") { setupManager.returnToApp() }
+                        }
                     }
                 }
             }
@@ -106,6 +136,6 @@ struct SetupWizardView: View {
             Spacer()
         }
         .padding(60)
-        .frame(minWidth: 900, minHeight: 600) // Matches MainView dimensions exactly to prevent shrinking
+        .frame(minWidth: 900, minHeight: 700) // Matches MainView dimensions exactly to prevent shrinking
     }
 }

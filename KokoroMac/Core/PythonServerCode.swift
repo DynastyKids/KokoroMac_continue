@@ -59,7 +59,14 @@ def generate_audio(req: TTSRequest):
     
     try:
         if req.lang_code not in pipelines:
-            pipelines[req.lang_code] = KPipeline(lang_code=req.lang_code, repo_id='hexgrad/Kokoro-82M')
+            if req.lang_code == 'z':
+                repo_id = 'hexgrad/Kokoro-82M-v1.1-zh'
+                english = KPipeline(lang_code='a', repo_id=repo_id, model=False)
+                def english_phonemes(text):
+                    return next(english(text)).phonemes
+                pipelines[req.lang_code] = KPipeline(lang_code='z', repo_id=repo_id, en_callable=english_phonemes)
+            else:
+                pipelines[req.lang_code] = KPipeline(lang_code=req.lang_code, repo_id='hexgrad/Kokoro-82M')
         
         pipeline = pipelines[req.lang_code]
         output_path = os.path.join(os.path.expanduser("~"), ".KokoroMac", "Temp", f"{req.file_id}.wav")
@@ -79,6 +86,11 @@ def generate_audio(req: TTSRequest):
         # 4. Failsafe for plain-text pasted \u{FFFC} (Defaults to 1.0s Medium Pause)
         text = text.replace(chr(0xFFFC), "<PAUSE:1.0>")
         
+        # Convert editable break markers to the existing exact-silence format.
+        text = re.sub(r'\[breaktime=(\d+(?:\.\d+)?|\.\d+)s\]',
+                      lambda match: f"<PAUSE:{match.group(1) if not match.group(1).startswith('.') else '0' + match.group(1)}>",
+                      text, flags=re.IGNORECASE)
+
         # Split text by <PAUSE:X> markers while keeping the delimiters
         parts = re.split(r'(<PAUSE:\d+(?:\.\d+)?>)', text)
         
