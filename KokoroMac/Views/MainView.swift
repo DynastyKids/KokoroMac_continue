@@ -2,24 +2,27 @@ import SwiftUI
 
 struct MainView: View {
     @EnvironmentObject var ttsManager: TTSManager
+    @EnvironmentObject var setupManager: SetupManager
     @EnvironmentObject var appSettings: AppSettings
     
     @State private var textInput: String = """
-        Welcome to KokoroMac, your local, open-weight text-to-speech studio. \u{FFFC}
+        Welcome to KokoroMac, your local, open-weight text-to-speech studio. [breaktime=1.0s]
         
-        Kokoro is an efficient AI model with 82 million parameters. It delivers quality comparable to larger models while being significantly faster. Because it runs entirely on your Apple Silicon Mac, you never worry about internet connectivity or data privacy. Your words stay on your machine. \u{FFFC}
+        Kokoro is an efficient AI model with 82 million parameters. It delivers quality comparable to larger models while being significantly faster. Because it runs entirely on your Apple Silicon Mac, you never worry about internet connectivity or data privacy. Your words stay on your machine. [breaktime=1.0s]
         
-        Let's explore how to direct your speech generation. First, control the pacing. By inserting a pause block, you give the listener a moment to absorb the information. \u{FFFC} This is perfect for audiobooks or presentations.
+        Let's explore how to direct your speech generation. First, control the pacing. By inserting a pause marker, you give the listener a moment to absorb the information. [breaktime=1.0s] This is perfect for audiobooks or presentations.
         
-        Second, override pronunciation using the Phoneme Override tool. For example, force the exact pronunciation using the International Phonetic Alphabet like this: [Kokoro](/kˈOkəɹO/). The word is Japanese, translating to "heart" or "spirit". \u{FFFC}
+        Second, override pronunciation using the Phoneme Override tool. For example, force the exact pronunciation using the International Phonetic Alphabet like this: [Kokoro](/kˈOkəɹO/). The word is Japanese, translating to "heart" or "spirit". [breaktime=1.0s]
         
-        Adjust the speech speed using the slider on the right. A speed of 1.0 is natural, 0.8 is great for technical docs, and 1.2 is perfect for skimming. \u{FFFC}
+        Adjust each player’s speech speed using its slider. A speed of 1.0 is natural, 0.8 is great for technical docs, and 1.2 is perfect for skimming. [breaktime=1.0s]
         
         Start typing or paste your favorite articles. The voice is yours.
         """
     
     @State private var selectedVoice: Voice = VoiceLibrary.availableVoices[0]
-    @State private var speechSpeed: Double = 1.0
+    @State private var secondVoice: Voice? = nil
+    @State private var firstSpeed: Double = 1.0
+    @State private var secondSpeed: Double = 1.0
     @State private var showAbout = false
     
     @State private var updateStatus = "Check for Updates"
@@ -30,19 +33,25 @@ struct MainView: View {
             AmbientThemeBackground(theme: appSettings.appTheme)
                 .ignoresSafeArea()
             
-            GeometryReader { geometry in
-                HStack(alignment: .top, spacing: 0) {
-                    LeftPanel(textInput: $textInput)
-                        .frame(width: geometry.size.width * 0.70, height: geometry.size.height)
-                    
-                    Divider()
-                    
-                    RightPanel(textInput: $textInput, selectedVoice: $selectedVoice, speechSpeed: $speechSpeed)
+            VStack(spacing: 0) {
+                GeometryReader { geometry in
+                    HStack(alignment: .top, spacing: 0) {
+                        LeftPanel(textInput: $textInput)
+                            .frame(width: geometry.size.width * 0.70, height: geometry.size.height)
+
+                        Divider()
+
+                        ScrollView {
+                            RightPanel(textInput: $textInput, selectedVoice: $selectedVoice, secondVoice: $secondVoice, firstSpeed: $firstSpeed, secondSpeed: $secondSpeed)
+                                .frame(minHeight: geometry.size.height, alignment: .top)
+                        }
                         .frame(width: geometry.size.width * 0.30, height: geometry.size.height)
+                    }
                 }
+                AudioPreviewSection(firstVoice: $selectedVoice, secondVoice: $secondVoice, firstSpeed: $firstSpeed, secondSpeed: $secondSpeed)
             }
         }
-        .frame(minWidth: 900, minHeight: 600)
+        .frame(minWidth: 900, minHeight: 700)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 // FIX: Removed duplicate Trash icon. Kept only the Info icon.
@@ -103,14 +112,20 @@ struct MainView: View {
                 .pickerStyle(.menu)
             }
 
-            Text("Developed by [arinltte](https://github.com/arinltte) · [arinltte00@gmail.com](mailto:arinltte00@gmail.com)")
+            Button("Change Python Version…") {
+                ttsManager.stopServer()
+                setupManager.beginChangingPython()
+            }
+            .controlSize(.small)
+
+            Text("Developed by [arinltte](https://github.com/arinltte)\nForked and enhanced by [Wentworth G](https://github.com/DynastyKids)")
                 .font(.system(size: 10))
                 .foregroundColor(.secondary)
                 .tint(appSettings.appTheme.accentColor)
                 .multilineTextAlignment(.center)
         }
         .padding(14)
-        .frame(width: 250, height: 320)
+        .frame(width: 250, height: 350)
     }
 
     private func checkForUpdates() {

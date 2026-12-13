@@ -2,25 +2,138 @@ import Foundation
 import Combine
 
 class SetupManager: ObservableObject {
+    static let supportedVersions = ["3.10", "3.11", "3.12"]
+    static let defaultVersion = "3.12"
+
+    static func activeVersion(in baseDir: URL) -> String {
+        let saved = (try? String(contentsOf: baseDir.appendingPathComponent("python-version"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (saved?.range(of: #"^3\.\d+$"#, options: .regularExpression) != nil) ? saved! : defaultVersion
+    }
+
+    static func environmentName(for version: String) -> String {
+        "Python" + version.replacingOccurrences(of: ".", with: "")
+    }
+
+    @Published var selectedPythonVersion = SetupManager.defaultVersion
+    @Published var detectedPythons: [String: String] = [:]
+    @Published var isDetectingPython = false
+    @Published var canReturnToApp = false
     @Published var isSetupComplete = false
     @Published var isInstalling = false
     @Published var statusMessage = "Ready for setup."
     @Published var progress: Double = 0.0
     
-    let baseDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".KokoroMac")
-    
-    init() {
+    let baseDir: URL
+
+    init(baseDir: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".KokoroMac")) {
+        self.baseDir = baseDir
+        selectedPythonVersion = Self.activeVersion(in: baseDir)
+        if !Self.supportedVersions.contains(selectedPythonVersion) && !isEnvironmentReady(for: selectedPythonVersion) {
+            selectedPythonVersion = Self.defaultVersion
+        }
         checkIfAlreadyInstalled()
+        refreshPythonInstallations()
     }
+
+    var availableVersions: [String] {
+        let versions = Self.supportedVersions + (isEnvironmentReady(for: selectedPythonVersion) ? [selectedPythonVersion] : [])
+        return Array(Set(versions)).sorted { $0.compare($1, options: .numeric) == .orderedAscending }
+    }
+
+    func isEnvironmentReady(for version: String) -> Bool {
+        let env = baseDir.appendingPathComponent(Self.environmentName(for: version))
+        return FileManager.default.isExecutableFile(atPath: env.appendingPathComponent("bin/python").path)
+            && FileManager.default.fileExists(atPath: env.appendingPathComponent(".setup-chinese-v1").path)
+            && FileManager.default.fileExists(atPath: baseDir.appendingPathComponent("server.py").path)
+            && FileManager.default.fileExists(atPath: baseDir.appendingPathComponent("Cache").path)
+    }
+
+    func beginChangingPython() {
+        selectedPythonVersion = Self.activeVersion(in: baseDir)
+        statusMessage = "Ready for setup."
+        progress = 0
+        canReturnToApp = true
+        isSetupComplete = false
+        refreshPythonInstallations()
+    }
+
+    func returnToApp() {
+        guard canReturnToApp && !isInstalling else { return }
+        selectedPythonVersion = Self.activeVersion(in: baseDir)
+        canReturnToApp = false
+        isSetupComplete = true
+    }
+
+    func refreshPythonInstallations() {
+        guard !isDetectingPython else { return }
+        isDetectingPython = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = Self.detectPythonInstallations()
+            DispatchQueue.main.async {
+                self.detectedPythons = found
+                self.isDetectingPython = false
+            }
+        }
+    }
+
+    static func detectPythonInstallations() -> [String: String] {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        var directories = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        directories += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "\(home)/.local/bin"]
+        for root in ["/opt/homebrew/opt", "/usr/local/opt"] {
+            for name in (try? fm.contentsOfDirectory(atPath: root)) ?? [] where name.hasPrefix("python@") {
+                directories.append("\(root)/\(name)/bin")
+            }
+        }
+        directories += ["\(home)/miniconda3/bin", "\(home)/anaconda3/bin"]
+        for root in ["\(home)/.pyenv/versions", "\(home)/miniconda3/envs", "\(home)/anaconda3/envs", "/Library/Frameworks/Python.framework/Versions"] {
+            for name in (try? fm.contentsOfDirectory(atPath: root)) ?? [] {
+                directories.append("\(root)/\(name)/bin")
+            }
+        }
+        var found: [String: String] = [:]
+        var seen = Set<String>()
+        for directory in directories where !directory.isEmpty {
+            let names = ((try? fm.contentsOfDirectory(atPath: directory)) ?? []).filter {
+                $0 == "python3" || $0.range(of: #"^python3\.\d+$"#, options: .regularExpression) != nil
+            }.sorted()
+            for name in names {
+                let path = URL(fileURLWithPath: directory).appendingPathComponent(name).path
+                let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                guard seen.insert(resolved).inserted, fm.isExecutableFile(atPath: path) else { continue }
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: path)
+                process.arguments = ["-c", "import sys, platform; print('%d.%d %s' % (*sys.version_info[:2], platform.machine()))"]
+                let output = Pipe()
+                process.standardOutput = output
+                process.standardError = FileHandle.nullDevice
+                do {
+                    try process.run()
+                    let data = output.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    let parts = (String(data: data, encoding: .utf8) ?? "").split(whereSeparator: \.isWhitespace)
+                    guard process.terminationStatus == 0, parts.count == 2, parts[1] == "arm64" else { continue }
+                    let version = String(parts[0])
+                    if found[version] == nil { found[version] = path }
+                } catch { continue }
+            }
+        }
+        return found
+    }
+
     
     private func checkIfAlreadyInstalled() {
-        let pythonBin = baseDir.appendingPathComponent("Python/bin/python").path
+        let pythonEnv = baseDir.appendingPathComponent(Self.environmentName(for: selectedPythonVersion))
+        let pythonBin = pythonEnv.appendingPathComponent("bin/python").path
         let serverScript = baseDir.appendingPathComponent("server.py").path
         let cacheDir = baseDir.appendingPathComponent("Cache").path
+        let setupMarker = pythonEnv.appendingPathComponent(".setup-chinese-v1").path
         
         if FileManager.default.fileExists(atPath: pythonBin) &&
            FileManager.default.fileExists(atPath: serverScript) &&
-           FileManager.default.fileExists(atPath: cacheDir) {
+           FileManager.default.fileExists(atPath: cacheDir) &&
+           FileManager.default.fileExists(atPath: setupMarker) {
             print("🚀 [SetupManager] Existing installation found. Skipping setup.")
             isSetupComplete = true
         }
@@ -51,6 +164,17 @@ class SetupManager: ObservableObject {
     }
     
     func runSetup() {
+        let version = selectedPythonVersion
+        guard !isDetectingPython, Self.supportedVersions.contains(version) || isEnvironmentReady(for: version) else { return }
+        if isEnvironmentReady(for: version) {
+            do {
+                try version.write(to: baseDir.appendingPathComponent("python-version"), atomically: true, encoding: .utf8)
+                canReturnToApp = false
+                isSetupComplete = true
+            } catch { statusMessage = "⚠️ Could not activate Python: \(error.localizedDescription)" }
+            return
+        }
+        let detectedPython = detectedPythons[version]
         isInstalling = true
         print("🚀 [SetupManager] Starting setup process...")
         
@@ -70,7 +194,7 @@ class SetupManager: ObservableObject {
             
             do {
                 await updateStatus("Preparing directories...", progress: 0.1)
-                let subDirs = ["Python", "Models", "Cache", "Temp"]
+                let subDirs = [Self.environmentName(for: version), "Models", "Cache", "Temp"]
                 if !FileManager.default.fileExists(atPath: baseDir.path) {
                     try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
                 }
@@ -81,18 +205,21 @@ class SetupManager: ObservableObject {
                     }
                 }
                  
-                await updateStatus("Installing Python 3.11 and espeak-ng...", progress: 0.2)
-                try await runShellCommand("\(brewPath) install python@3.11 espeak-ng")
-                
+                await updateStatus("Installing Python \(version) and espeak-ng...", progress: 0.2)
+                let brewPrefix = URL(fileURLWithPath: brewPath).deletingLastPathComponent().deletingLastPathComponent()
+                let brewPython = brewPrefix.appendingPathComponent("opt/python@\(version)/bin/python\(version)").path
+                let frameworkPython = "/usr/local/bin/python\(version)"
+                let existingPython = detectedPython ?? [brewPython, frameworkPython].first { FileManager.default.isExecutableFile(atPath: $0) }
+                let formulae = existingPython == nil ? "python@\(version) espeak-ng" : "espeak-ng"
+                try await runShellCommand("'\(brewPath)' install \(formulae)")
+                let actualPython = existingPython ?? brewPython
+
                 await updateStatus("Setting up Python environment...", progress: 0.4)
-                let pythonEnv = baseDir.appendingPathComponent("Python")
+                let pythonEnv = baseDir.appendingPathComponent(Self.environmentName(for: version))
                 let pythonBin = pythonEnv.appendingPathComponent("bin/python").path
-                let brewPython311 = "/opt/homebrew/opt/python@3.11/bin/python3.11"
-                let brewPython311Intel = "/usr/local/opt/python@3.11/bin/python3.11"
-                let actualBrewPython = FileManager.default.fileExists(atPath: brewPython311) ? brewPython311 : brewPython311Intel
-                
+
                 if !FileManager.default.fileExists(atPath: pythonBin) {
-                    try await runShellCommand("'\(actualBrewPython)' -m venv '\(pythonEnv.path)'")
+                    try await runShellCommand("\(Self.shellQuote(actualPython)) -m venv \(Self.shellQuote(pythonEnv.path))")
                 }
                 
                 await updateStatus("Installing AI dependencies (This may take a few minutes)...", progress: 0.5)
@@ -100,7 +227,7 @@ class SetupManager: ObservableObject {
                 try await runShellCommand("'\(pipPath)' install --upgrade pip")
                 
                 // FIX: Added numpy explicitly to ensure it is available for audio silence generation
-                try await runShellCommand("'\(pipPath)' install 'kokoro>=0.9.2' soundfile torch fastapi uvicorn pydantic huggingface_hub spacy numpy")
+                try await runShellCommand("'\(pipPath)' install 'kokoro>=0.9.2' 'misaki[zh]>=0.8.2' soundfile torch fastapi uvicorn pydantic huggingface_hub spacy numpy")
                 
                 await updateStatus("Downloading AI models for offline use...", progress: 0.7)
                 let hfHome = baseDir.appendingPathComponent("Cache").path
@@ -114,6 +241,8 @@ class SetupManager: ObservableObject {
                 print("Downloading Kokoro-82M weights and voices...")
                 from huggingface_hub import snapshot_download
                 snapshot_download(repo_id='hexgrad/Kokoro-82M', repo_type='model')
+                print("Downloading Mandarin model and voices...")
+                snapshot_download(repo_id='hexgrad/Kokoro-82M-v1.1-zh', repo_type='model', allow_patterns=['config.json', '*.pth', 'voices/*.pt'])
                 
                 print("Downloading spaCy en_core_web_sm...")
                 import spacy
@@ -131,8 +260,12 @@ class SetupManager: ObservableObject {
                 let scriptPath = baseDir.appendingPathComponent("server.py")
                 try pythonServerScript.write(to: scriptPath, atomically: true, encoding: .utf8)
                 
+                try "complete\n".write(to: pythonEnv.appendingPathComponent(".setup-complete"), atomically: true, encoding: .utf8)
+                try "complete\n".write(to: pythonEnv.appendingPathComponent(".setup-chinese-v1"), atomically: true, encoding: .utf8)
+                try version.write(to: baseDir.appendingPathComponent("python-version"), atomically: true, encoding: .utf8)
                 await updateStatus("Setup Complete!", progress: 1.0)
                 DispatchQueue.main.async {
+                    self.canReturnToApp = false
                     self.isSetupComplete = true
                     self.isInstalling = false
                     AppVersion.markInstalled() // NEW: Mark version on fresh install too
@@ -146,6 +279,10 @@ class SetupManager: ObservableObject {
         }
     }
     
+    private static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     private func updateStatus(_ msg: String, progress: Double) async {
         await MainActor.run {
             self.statusMessage = msg

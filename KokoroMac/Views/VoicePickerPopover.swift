@@ -1,7 +1,8 @@
 import SwiftUI
 
 struct VoicePickerPopover: View {
-    @Binding var selectedVoice: Voice
+    @Binding var selectedVoice: Voice?
+    var allowsNone = false
     @State private var searchQuery = ""
     @Environment(\.dismiss) var dismiss
     
@@ -11,6 +12,8 @@ struct VoicePickerPopover: View {
         }
         return VoiceLibrary.availableVoices.filter {
             $0.name.localizedCaseInsensitiveContains(searchQuery) ||
+            $0.id.localizedCaseInsensitiveContains(searchQuery) ||
+            $0.languageName.localizedCaseInsensitiveContains(searchQuery) ||
             $0.grade.localizedCaseInsensitiveContains(searchQuery) ||
             $0.category.localizedCaseInsensitiveContains(searchQuery)
         }
@@ -22,6 +25,8 @@ struct VoicePickerPopover: View {
         var result: [(String, [Voice])] = []
         if !usVoices.isEmpty { result.append(("American English", usVoices)) }
         if !ukVoices.isEmpty { result.append(("British English", ukVoices)) }
+        let chineseVoices = filteredVoices.filter { $0.category == "ZH" }
+        if !chineseVoices.isEmpty { result.append(("Mandarin Chinese", chineseVoices)) }
         return result
     }
     
@@ -58,6 +63,25 @@ struct VoicePickerPopover: View {
             // Grouped List
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if allowsNone && (searchQuery.isEmpty || "None".localizedCaseInsensitiveContains(searchQuery)) {
+                        Button {
+                            selectedVoice = nil
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Image(systemName: "checkmark")
+                                    .frame(width: 12)
+                                    .opacity(selectedVoice == nil ? 1 : 0)
+                                Text("None")
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 6)
+                        .padding(.top, 12)
+                    }
                     ForEach(groupedVoices, id: \.0) { section in
                         VStack(alignment: .leading, spacing: 4) {
                             // Section Header
@@ -73,7 +97,7 @@ struct VoicePickerPopover: View {
                             // Rows
                             VStack(spacing: 2) {
                                 ForEach(section.1) { voice in
-                                    VoiceRow(voice: voice, isSelected: selectedVoice.id == voice.id) {
+                                    VoiceRow(voice: voice, isSelected: selectedVoice?.id == voice.id) {
                                         selectedVoice = voice
                                         dismiss() // Close popover on selection
                                     }
@@ -124,6 +148,7 @@ struct VoiceRow: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(.quaternary, in: Capsule())
+                    .opacity(voice.grade.isEmpty ? 0 : 1)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)

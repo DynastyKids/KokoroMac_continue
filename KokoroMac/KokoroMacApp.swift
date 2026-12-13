@@ -13,7 +13,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@main
 struct KokoroMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject var setupManager = SetupManager()
@@ -26,6 +25,7 @@ struct KokoroMacApp: App {
             if setupManager.isSetupComplete {
                 MainView()
                     .environmentObject(ttsManager)
+                    .environmentObject(setupManager)
                     .environmentObject(appSettings)
                     .onAppear {
                         appDelegate.ttsManager = ttsManager

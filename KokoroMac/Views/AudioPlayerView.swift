@@ -7,23 +7,33 @@ class AudioPlayerViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var isPlaying = false
     @Published var waveformPoints: [CGFloat] = []
     
-    func play(url: URL, from time: TimeInterval = 0) {
+    func load(url: URL) {
         do {
-            if audioPlayer?.url != url {
-                audioPlayer = try AVAudioPlayer(contentsOf: url)
-                audioPlayer?.delegate = self
-            }
-            audioPlayer?.currentTime = time
-            audioPlayer?.play()
-            isPlaying = true
+            audioPlayer?.stop()
+            audioPlayer = try AVAudioPlayer(contentsOf: url)
+            audioPlayer?.delegate = self
+            audioPlayer?.prepareToPlay()
+            isPlaying = false
         } catch { print("Playback failed: \(error.localizedDescription)") }
     }
-    
+
+    func play(from time: TimeInterval? = nil) {
+        guard let player = audioPlayer else { return }
+        if let time = time { player.currentTime = time }
+        else if player.currentTime >= player.duration { player.currentTime = 0 }
+        isPlaying = player.play()
+    }
+
+    func pause() {
+        audioPlayer?.pause()
+        isPlaying = false
+    }
+
     func stop() {
         audioPlayer?.stop()
         isPlaying = false
     }
-    
+
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         DispatchQueue.main.async { self.isPlaying = false }
     }
@@ -57,6 +67,7 @@ class AudioPlayerViewModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
 struct AudioPlayerView: View {
     let audioURL: URL
+    var autoplay = false
     @StateObject private var viewModel = AudioPlayerViewModel()
     @EnvironmentObject var appSettings: AppSettings
     
@@ -65,13 +76,14 @@ struct AudioPlayerView: View {
     @State private var lastHoverTime: TimeInterval = 0
 
     var body: some View {
-        HStack(spacing: 16) {
+        VStack(spacing: 4) {
+        HStack(spacing: 12) {
             Button(action: {
-                if viewModel.isPlaying { viewModel.stop() } else { viewModel.play(url: audioURL, from: 0) }
+                if viewModel.isPlaying { viewModel.pause() } else { viewModel.play() }
             }) {
                 Image(systemName: viewModel.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                     .resizable().scaledToFit()
-                    .frame(width: 44, height: 44) // Restored standard size
+                    .frame(width: 32, height: 32)
                     .foregroundColor(appSettings.appTheme.accentColor)
             }
             .buttonStyle(.plain)
@@ -84,14 +96,14 @@ struct AudioPlayerView: View {
                 
                 GeometryReader { geometry in
                     ZStack(alignment: .topLeading) {
-                        HStack(alignment: .center, spacing: 3) { // Restored 3px spacing
+                        HStack(alignment: .center, spacing: min(3, geometry.size.width / (CGFloat(max(1, viewModel.waveformPoints.count)) * 3))) {
                             if viewModel.waveformPoints.isEmpty {
                                 Text("Processing...").foregroundStyle(.tertiary).font(.caption)
                             } else {
                                 let count = CGFloat(viewModel.waveformPoints.count)
-                                let spacing: CGFloat = 3
+                                let spacing = min(3, geometry.size.width / (count * 3))
                                 let totalSpacing = spacing * max(0, count - 1)
-                                let barWidth = max(2, (geometry.size.width - totalSpacing) / count)
+                                let barWidth = max(0.5, (geometry.size.width - totalSpacing) / count)
                                 
                                 ForEach(0..<viewModel.waveformPoints.count, id: \.self) { index in
                                     let normalized = viewModel.waveformPoints[index]
@@ -130,15 +142,18 @@ struct AudioPlayerView: View {
                     }
                     .onTapGesture { location in
                         let duration = viewModel.audioPlayer?.duration ?? 0
-                        if duration > 0 { viewModel.play(url: audioURL, from: duration * max(0, min(1, location.x / geometry.size.width))) }
+                        if duration > 0 { viewModel.play(from: duration * max(0, min(1, location.x / geometry.size.width))) }
                     }
                 }
             }
-            .frame(height: 100) // Expanded waveform height for clear dynamics
+            .frame(height: 40)
         }
-        .onAppear { viewModel.generateWaveform(from: audioURL) }
-        .onChange(of: audioURL) { oldValue, newValue in
-            viewModel.stop(); viewModel.waveformPoints = []; viewModel.generateWaveform(from: newValue)
         }
+        .onAppear {
+            viewModel.load(url: audioURL)
+            viewModel.generateWaveform(from: audioURL)
+            if autoplay { viewModel.play() }
+        }
+        .onDisappear { viewModel.stop() }
     }
 }

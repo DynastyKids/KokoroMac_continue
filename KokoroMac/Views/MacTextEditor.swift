@@ -2,44 +2,6 @@ import SwiftUI
 import Combine
 import AppKit
 
-class PauseAttachment: NSTextAttachment {
-    var duration: Double
-    init(duration: Double, accentColor: NSColor) {
-        self.duration = duration
-        super.init(data: nil, ofType: nil)
-        
-        let size = NSSize(width: 72, height: 20)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        
-        accentColor.withAlphaComponent(0.15).setFill()
-        let path = NSBezierPath(roundedRect: NSRect(origin: .zero, size: size), xRadius: 4, yRadius: 4)
-        path.fill()
-        
-        accentColor.withAlphaComponent(0.4).setStroke()
-        path.lineWidth = 0.5
-        path.stroke()
-        
-        let text = "⏸ \(duration)s"
-        let paragraphStyle = NSMutableParagraphStyle()
-        paragraphStyle.alignment = .center
-        let attrs: [NSAttributedString.Key: Any] = [
-            .foregroundColor: accentColor,
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-            .paragraphStyle: paragraphStyle
-        ]
-        let rect = NSRect(x: 0, y: (size.height - 12)/2, width: size.width, height: 12)
-        text.draw(in: rect, withAttributes: attrs)
-        
-        image.unlockFocus()
-        self.image = image
-        
-        let font = NSFont.systemFont(ofSize: 15)
-        self.bounds = CGRect(x: 0, y: font.descender + 2, width: size.width, height: size.height)
-    }
-    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-}
-
 class PlainTextPasteTextView: NSTextView {
     override func paste(_ sender: Any?) {
         if let plainText = NSPasteboard.general.string(forType: .string) {
@@ -54,21 +16,7 @@ func buildAttributedString(from text: String, theme: AppTheme, accentColor: NSCo
         .font: NSFont.systemFont(ofSize: 15),
         .foregroundColor: NSColor.textColor
     ]
-    let result = NSMutableAttributedString(string: text, attributes: attrs)
-    
-    let nsString = result.string as NSString
-    var searchRange = NSMakeRange(0, nsString.length)
-    while searchRange.location < nsString.length {
-        let foundRange = nsString.range(of: "\u{FFFC}", options: [], range: searchRange)
-        if foundRange.location == NSNotFound { break }
-        
-        let attachment = PauseAttachment(duration: 1.0, accentColor: accentColor)
-        let attrAttachment = NSAttributedString(attachment: attachment)
-        result.replaceCharacters(in: foundRange, with: attrAttachment)
-        
-        searchRange = NSMakeRange(foundRange.location + 1, result.length - (foundRange.location + 1))
-    }
-    return result
+    return NSAttributedString(string: text, attributes: attrs)
 }
 
 struct MacTextEditor: NSViewRepresentable {
@@ -132,18 +80,9 @@ struct MacTextEditor: NSViewRepresentable {
         context.coordinator.cancellable = insertSignal.sink { signal in
             let currentRange = textView.selectedRange()
             let nsText = textView.string as NSString
-            let accentNSColor = NSColor(theme.accentColor)
-            
-            if signal.hasPrefix("PAUSE_CHIP_") {
-                let durationStr = signal.replacingOccurrences(of: "PAUSE_CHIP_", with: "")
-                let duration = Double(durationStr) ?? 1.0
-                let attachment = PauseAttachment(duration: duration, accentColor: accentNSColor)
-                let attributedString = NSAttributedString(attachment: attachment)
-                textView.textStorage?.insert(attributedString, at: currentRange.location)
-                textView.didChangeText()
-            } else if signal == "PHONEME_OVERRIDE" {
+            if signal == "PHONEME_OVERRIDE" {
                 let textLength = nsText.length
-                var searchStart = currentRange.location
+                let searchStart = currentRange.location
                 var i = searchStart - 1
                 
                 while i >= 0 {
@@ -242,15 +181,7 @@ struct MacTextEditor: NSViewRepresentable {
         }
         
         func updateTTSReadyText(textView: NSTextView) {
-            var ttsText = ""
-            textView.textStorage?.enumerateAttributes(in: NSRange(location: 0, length: textView.textStorage!.length), options: []) { attrs, range, stop in
-                if let attachment = attrs[.attachment] as? PauseAttachment {
-                    ttsText += "<PAUSE:\(attachment.duration)>"
-                } else {
-                    ttsText += (textView.string as NSString).substring(with: range)
-                }
-            }
-            parent.appSettings.ttsReadyText = ttsText
+            parent.appSettings.ttsReadyText = textView.string
         }
     }
 }

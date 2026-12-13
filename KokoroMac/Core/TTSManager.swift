@@ -1,9 +1,28 @@
 import Foundation
 import Combine
 
+struct GeneratedAudio {
+    let url: URL
+    let voice: Voice
+    let speed: Double
+
+    func save(to directory: URL, player: Int, date: Date = Date()) throws -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd-HH-mm-ss"
+        let safeVoice = voice.id.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+        let speedLabel = String(format: "%.1fx", locale: Locale(identifier: "en_US_POSIX"), speed)
+        let name = "\(formatter.string(from: date))-\(safeVoice)-\(speedLabel)-p\(player).wav"
+        let destination = directory.appendingPathComponent(name)
+        try FileManager.default.copyItem(at: url, to: destination)
+        return destination
+    }
+}
+
 class TTSManager: ObservableObject {
     @Published var isGenerating = false
-    @Published var currentOutputURL: URL?
+    @Published var firstAudio: GeneratedAudio?
+    @Published var secondAudio: GeneratedAudio?
     @Published var errorMessage: String?
     @Published var isServerReady = false
     @Published var modelsLoaded = true
@@ -23,7 +42,8 @@ class TTSManager: ObservableObject {
         try? killTask.run()
         killTask.waitUntilExit()
 
-        let pythonPath = baseDir.appendingPathComponent("Python/bin/python").path
+        let version = SetupManager.activeVersion(in: baseDir)
+        let pythonPath = baseDir.appendingPathComponent(SetupManager.environmentName(for: version)).appendingPathComponent("bin/python").path
         let scriptPath = baseDir.appendingPathComponent("server.py").path
         
         try? pythonServerScript.write(toFile: scriptPath, atomically: true, encoding: .utf8)
@@ -115,54 +135,56 @@ class TTSManager: ObservableObject {
         }
     }
      
-    func generateSpeech(text: String, voice: Voice, speed: Double) {
+    func generateSpeech(text: String, voice: Voice, secondVoice: Voice?, firstSpeed: Double, secondSpeed: Double) {
+        guard !isGenerating else { return }
         ensureModelsLoaded()
-        DispatchQueue.main.async { self.isGenerating = true; self.errorMessage = nil }
-        
-        let fileId = UUID().uuidString
-        
-        let url = URL(string: "http://127.0.0.1:8080/generate")!
-        var request = URLRequest(url: url)
+        isGenerating = true
+        errorMessage = nil
+        firstAudio = nil
+        secondAudio = nil
+
+        Task { @MainActor in
+            defer { isGenerating = false }
+            do {
+                let url = try await generateAudio(text: text, voice: voice, speed: firstSpeed)
+                firstAudio = GeneratedAudio(url: url, voice: voice, speed: firstSpeed)
+            } catch {
+                errorMessage = "Player 1: \(error.localizedDescription)"
+                return
+            }
+            if let secondVoice {
+                do {
+                    let url = try await generateAudio(text: text, voice: secondVoice, speed: secondSpeed)
+                    secondAudio = GeneratedAudio(url: url, voice: secondVoice, speed: secondSpeed)
+                } catch {
+                    errorMessage = "Player 2: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func generateAudio(text: String, voice: Voice, speed: Double) async throws -> URL {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:8080/generate")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // The server renders the whole file before responding, so long texts can take
-        // many minutes. URLSession's default 60s idle timeout would abort those requests.
         request.timeoutInterval = 60 * 60
-        
-        let payload: [String: Any] = [
-            "text": text, // Send the pre-formatted ttsReadyText directly
-            "voice": voice.id,
-            "lang_code": voice.langCode,
-            "file_id": fileId,
-            "speed": speed
-        ]
-        
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-        
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "text": text, "voice": voice.id, "lang_code": voice.langCode,
+            "file_id": UUID().uuidString, "speed": speed
+        ])
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 60 * 60
         config.timeoutIntervalForResource = 60 * 60 * 6
         let session = URLSession(configuration: config)
-        
-        session.dataTask(with: request) { data, response, error in
-            DispatchQueue.main.async { self.isGenerating = false }
-            if let error = error {
-                DispatchQueue.main.async { self.errorMessage = "Network Error: \(error.localizedDescription)" }
-                return
-            }
-            guard let data = data else {
-                DispatchQueue.main.async { self.errorMessage = "No response from TTS server." }
-                return
-            }
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            if let filePath = json?["file"] as? String {
-                DispatchQueue.main.async { self.currentOutputURL = URL(fileURLWithPath: filePath) }
-            } else {
-                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                let detail = json?["detail"] as? String ?? "Unexpected response"
-                DispatchQueue.main.async { self.errorMessage = "Generation failed (\(status)): \(detail)" }
-            }
-        }.resume()
-        session.finishTasksAndInvalidate()
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
+        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let path = json?["file"] as? String else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let detail = json?["detail"] as? String ?? "Unexpected response"
+            throw NSError(domain: "KokoroMac", code: status,
+                          userInfo: [NSLocalizedDescriptionKey: "Generation failed (\(status)): \(detail)"])
+        }
+        return URL(fileURLWithPath: path)
     }
 }
