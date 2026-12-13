@@ -80,3 +80,25 @@ temp/
 *.swo
 *.orig
 *.rej
+
+# Python environments, bytecode, and local test caches
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local app data and generated output (source and model assets remain trackable)
+.KokoroMac/
+/output.wav
+*.app/
+
+# Local release bundles and machine-specific package inventory
+/dist/
+/python311-packages.txt
